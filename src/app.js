@@ -18,6 +18,9 @@ const quizRoutes = require('./routes/quiz');
 
 const app = express();
 
+// Trust proxy — required for Render deployment
+app.set('trust proxy', 1);
+
 // Connect to MongoDB
 connectDB();
 
@@ -31,9 +34,11 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Rate limiting
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+  windowMs: 15 * 60 * 1000,
   max: 100,
   message: { error: 'Too many requests, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 app.use('/api/', limiter);
 
