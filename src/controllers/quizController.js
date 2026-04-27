@@ -7,7 +7,7 @@ const generateWithGemini = async (prompt) => {
   if (!apiKey) throw new Error('GEMINI_API_KEY not set');
 
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -32,12 +32,10 @@ const generateWithGemini = async (prompt) => {
 
 // ── Parse JSON from AI response ───────────────────────────────────────────────
 const parseJSON = (text) => {
-  // Remove markdown code blocks if present
   const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
   try {
     return JSON.parse(clean);
   } catch {
-    // Try to extract JSON object
     const match = clean.match(/\{[\s\S]*\}/);
     if (match) return JSON.parse(match[0]);
     throw new Error('Could not parse AI response as JSON');
@@ -50,7 +48,6 @@ const generateQuiz = async (req, res, next) => {
     const note = await Note.findById(req.params.noteId);
     if (!note) return res.status(404).json({ error: 'Note not found.' });
 
-    // Check if quiz already exists and is recent (within 24h)
     const existing = await Quiz.findOne({
       noteId: note._id,
       generatedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
@@ -116,7 +113,6 @@ const submitQuizResult = async (req, res, next) => {
     const quiz = await Quiz.findById(quizId);
     if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
 
-    // Calculate score
     let score = 0;
     quiz.questions.forEach((q, i) => {
       if (answers[i] === q.correctIndex) score++;
