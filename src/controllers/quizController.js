@@ -170,4 +170,61 @@ const getLeaderboard = async (req, res, next) => {
   }
 };
 
-module.exports = { generateQuiz, submitQuizResult, getMyResults, getLeaderboard };
+// POST /api/quiz/chat  ── AI Chatbot
+const chatWithAI = async (req, res, next) => {
+  try {
+    const { message, noteId, history = [] } = req.body;
+    if (!message) return res.status(400).json({ error: 'Message is required.' });
+
+    let context = '';
+    if (noteId) {
+      const note = await Note.findById(noteId);
+      if (note) {
+        context = `You are a helpful study assistant for the note titled "${note.title}" (${note.subject}, Semester ${note.semester}).
+Here is the note content: ${note.content || note.aiSummary || note.description || note.title}
+Answer questions based on this content. Be concise and helpful.`;
+      }
+    } else {
+      context = 'You are a helpful academic study assistant. Help students with their questions, explain concepts, and provide study tips.';
+    }
+
+    const conversationHistory = history.map((h) => ({
+      parts: [{ text: h.text }],
+      role: h.role === 'user' ? 'user' : 'model',
+    }));
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new Error('GEMINI_API_KEY not set');
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: context }] },
+          contents: [
+            ...conversationHistory,
+            { role: 'user', parts: [{ text: message }] },
+          ],
+          generationConfig: { temperature: 0.8, maxOutputTokens: 1000 },
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await response.json();
+      throw new Error(`Gemini API error: ${JSON.stringify(err)}`);
+    }
+
+    const data = await response.json();
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || 'Sorry, I could not generate a response.';
+
+    res.json({ reply });
+  } catch (error) {
+    console.error('Chatbot error:', error.message);
+    next(error);
+  }
+};
+
+module.exports = { generateQuiz, submitQuizResult, getMyResults, getLeaderboard, chatWithAI };
