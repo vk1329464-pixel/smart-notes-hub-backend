@@ -13,10 +13,7 @@ const generateWithGemini = async (prompt) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 2000,
-        },
+        generationConfig: { temperature: 0.7, maxOutputTokens: 2000 },
       }),
     }
   );
@@ -30,7 +27,7 @@ const generateWithGemini = async (prompt) => {
   return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
 };
 
-// ── Parse JSON from AI response ───────────────────────────────────────────────
+// ── Parse JSON safely ─────────────────────────────────────────────────────────
 const parseJSON = (text) => {
   const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
   try {
@@ -41,6 +38,10 @@ const parseJSON = (text) => {
     throw new Error('Could not parse AI response as JSON');
   }
 };
+
+// ── GET note content helper ───────────────────────────────────────────────────
+const getNoteContent = (note) =>
+  note.content || note.description || note.aiSummary || note.title;
 
 // POST /api/quiz/generate/:noteId
 const generateQuiz = async (req, res, next) => {
@@ -54,23 +55,22 @@ const generateQuiz = async (req, res, next) => {
     });
     if (existing) return res.json({ quiz: existing });
 
-    const contentToSummarise =
-      note.content || note.aiSummary || note.description || note.title;
+    const content = getNoteContent(note);
 
     const prompt = `You are an academic quiz generator. Based on the following notes, generate exactly 10 multiple-choice questions.
 
 Topic: ${note.title}
 Subject: ${note.subject}
-Content: ${contentToSummarise}
+Content: ${content}
 
-Return ONLY valid JSON in this exact format (no markdown, no explanation, no code blocks):
+Return ONLY valid JSON in this exact format (no markdown, no explanation):
 {
   "questions": [
     {
       "question": "Question text here?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctIndex": 0,
-      "explanation": "Brief explanation of why this is correct."
+      "explanation": "Brief explanation."
     }
   ]
 }`;
@@ -82,15 +82,12 @@ Return ONLY valid JSON in this exact format (no markdown, no explanation, no cod
       throw new Error('Invalid quiz format from AI');
     }
 
-    const quiz = await Quiz.create({
-      noteId: note._id,
-      questions: parsed.questions,
-    });
+    const quiz = await Quiz.create({ noteId: note._id, questions: parsed.questions });
 
-    // Generate AI summary if not present
+    // Also generate AI summary if not present
     if (!note.aiSummary) {
       try {
-        const summaryPrompt = `Summarize these academic notes in 3-4 sentences:\n\n${contentToSummarise}`;
+        const summaryPrompt = `Summarize these academic notes in simple, easy-to-understand language in 4-5 sentences. Use simple words a student can understand:\n\nTitle: ${note.title}\nSubject: ${note.subject}\nContent: ${content}`;
         const summary = await generateWithGemini(summaryPrompt);
         await Note.findByIdAndUpdate(note._id, { aiSummary: summary.trim() });
       } catch (e) {
@@ -109,7 +106,6 @@ Return ONLY valid JSON in this exact format (no markdown, no explanation, no cod
 const submitQuizResult = async (req, res, next) => {
   try {
     const { quizId, noteId, answers, timeTaken } = req.body;
-
     const quiz = await Quiz.findById(quizId);
     if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
 
@@ -170,31 +166,88 @@ const getLeaderboard = async (req, res, next) => {
   }
 };
 
+// POST /api/quiz/summary/:noteId  ── Generate/fetch AI summary
+const getSummary = async (req, res, next) => {
+  try {
+    const note = await Note.findById(req.params.noteId);
+    if (!note) return res.status(404).json({ error: 'Note not found.' });
+
+    // Return cached summary if exists
+    if (note.aiSummary) {
+      return res.json({ summary: note.aiSummary });
+    }
+
+    const content = getNoteContent(note);
+
+    const prompt = `You are a study assistant. Create a clear, simple summary of these academic notes that any student can easily understand.
+
+Title: ${note.title}
+Subject: ${note.subject}
+Content: ${content}
+
+Write the summary in simple language with:
+- A brief introduction (1-2 sentences)
+- Key points as bullet points (use • symbol)
+- A simple conclusion (1 sentence)
+
+Keep it concise and easy to read.`;
+
+    const summary = await generateWithGemini(prompt);
+    const trimmed = summary.trim();
+
+    await Note.findByIdAndUpdate(note._id, { aiSummary: trimmed });
+
+    res.json({ summary: trimmed });
+  } catch (error) {
+    console.error('Summary error:', error.message);
+    next(error);
+  }
+};
+
 // POST /api/quiz/chat  ── AI Chatbot
 const chatWithAI = async (req, res, next) => {
   try {
     const { message, noteId, history = [] } = req.body;
     if (!message) return res.status(400).json({ error: 'Message is required.' });
 
-    let context = '';
-    if (noteId) {
-      const note = await Note.findById(noteId);
-      if (note) {
-        context = `You are a helpful study assistant for the note titled "${note.title}" (${note.subject}, Semester ${note.semester}).
-Here is the note content: ${note.content || note.aiSummary || note.description || note.title}
-Answer questions based on this content. Be concise and helpful.`;
-      }
-    } else {
-      context = 'You are a helpful academic study assistant. Help students with their questions, explain concepts, and provide study tips.';
-    }
+    let systemContext = 'You are a helpful academic study assistant. Help students with their questions, explain concepts clearly in simple language, and provide study tips.';
 
-    const conversationHistory = history.map((h) => ({
-      parts: [{ text: h.text }],
-      role: h.role === 'user' ? 'user' : 'model',
-    }));
+    if (noteId) {
+      try {
+        const note = await Note.findById(noteId);
+        if (note) {
+          const content = getNoteContent(note);
+          systemContext = `You are a helpful study assistant for the note titled "${note.title}" (Subject: ${note.subject}, Semester ${note.semester}).
+Note content: ${content}
+Help the student understand this topic. Answer questions clearly and simply. If they ask something not related to the note, still help them as a general study assistant.`;
+        }
+      } catch (e) {
+        // continue with general context
+      }
+    }
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error('GEMINI_API_KEY not set');
+
+    // Build conversation with history
+    const conversationContents = [
+      // Add system context as first user message
+      { role: 'user', parts: [{ text: `[System: ${systemContext}]\n\nUser: ${message}` }] },
+    ];
+
+    // If there's history, build proper conversation
+    if (history.length > 0) {
+      const historyContents = history.slice(-10).map((h) => ({
+        role: h.role === 'user' ? 'user' : 'model',
+        parts: [{ text: h.text }],
+      }));
+      conversationContents.splice(0, 1,
+        { role: 'user', parts: [{ text: `[System: ${systemContext}]` }] },
+        { role: 'model', parts: [{ text: 'Understood! I am ready to help.' }] },
+        ...historyContents,
+        { role: 'user', parts: [{ text: message }] },
+      );
+    }
 
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
@@ -202,11 +255,7 @@ Answer questions based on this content. Be concise and helpful.`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          system_instruction: { parts: [{ text: context }] },
-          contents: [
-            ...conversationHistory,
-            { role: 'user', parts: [{ text: message }] },
-          ],
+          contents: conversationContents,
           generationConfig: { temperature: 0.8, maxOutputTokens: 1000 },
         }),
       }
@@ -218,7 +267,9 @@ Answer questions based on this content. Be concise and helpful.`;
     }
 
     const data = await response.json();
-    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || 'Sorry, I could not generate a response.';
+    const reply =
+      data.candidates?.[0]?.content?.parts?.[0]?.text ||
+      'Sorry, I could not generate a response. Please try again.';
 
     res.json({ reply });
   } catch (error) {
@@ -227,4 +278,11 @@ Answer questions based on this content. Be concise and helpful.`;
   }
 };
 
-module.exports = { generateQuiz, submitQuizResult, getMyResults, getLeaderboard, chatWithAI };
+module.exports = {
+  generateQuiz,
+  submitQuizResult,
+  getMyResults,
+  getLeaderboard,
+  getSummary,
+  chatWithAI,
+};
